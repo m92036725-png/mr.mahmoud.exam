@@ -2479,5 +2479,181 @@ setInterval(renderHomeStudentSummary,1500);
   };
 })();
 </script>
+ (function(){
+try{
+  if(window.__attInit)return;window.__attInit=true;
+
+  /* تنسيقات تُضاف بالجافاسكربت (لا حاجة لوسم style) */
+  var css=document.createElement("style");
+  css.textContent=".att-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}.att-sum{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}.att-row{border-right:5px solid #9db8f5}.att-row.is-present{border-right-color:#24c98a}.att-row.is-absent{border-right-color:#e53950}.att-phone{display:inline-flex;align-items:center;gap:6px;background:#e1f7ec;color:#13794f;padding:6px 14px;border-radius:20px;font-weight:bold;text-decoration:none;direction:ltr}.att-msg{background:#f7f8fc;border:1px dashed #9db8f5;border-radius:12px;padding:10px;margin-top:10px;white-space:pre-wrap;line-height:1.8;font-size:14px}body.dark .att-msg{background:#273449;border-color:#4a6aa8;color:#e5e7eb}body.dark .att-phone{background:#1d4d3a;color:#bdf5d8}";
+  document.head.appendChild(css);
+
+  var TPL_KEY="mk_att_template";
+  var DEFAULT_TPL="السلام عليكم ورحمة الله وبركاته 🌷\nنحيطكم علمًا بأن الطالب/ـة {name} تغيّب عن حصة اللغة الإنجليزية بتاريخ {date}.\nبرجاء المتابعة والتواصل في حال وجود عذر.\nمستر محمود خاطر";
+
+  function today(){var d=new Date();return d.getFullYear()+"-"+String(d.getMonth()+1).padStart(2,"0")+"-"+String(d.getDate()).padStart(2,"0");}
+  function fmtDate(iso){return new Date(iso+"T00:00:00").toLocaleDateString("ar-EG",{weekday:"long",year:"numeric",month:"long",day:"numeric"});}
+  function waNumber(p){
+    var n=String(p||"").replace(/\D/g,"");
+    if(n.indexOf("00")===0)n=n.slice(2);
+    if(n.charAt(0)==="0")n="20"+n.slice(1);
+    else if(/^1\d{9}$/.test(n))n="20"+n;
+    return n;
+  }
+  function getTpl(){try{return localStorage.getItem(TPL_KEY)||DEFAULT_TPL;}catch(e){return DEFAULT_TPL;}}
+  function msgFor(s,date){return getTpl().replace(/\{name\}/g,s.name||"").replace(/\{date\}/g,fmtDate(date));}
+  function recs(){if(!Array.isArray(data.attendance))data.attendance=[];return data.attendance;}
+  function getRec(sid,date){return recs().find(function(r){return r.studentId===sid&&r.date===date;});}
+  function E(t){return (typeof esc==="function")?esc(t):String(t==null?"":t);}
+  function $(id){return document.getElementById(id);}
+
+  function build(){
+    var teacher=$("teacher");
+    if(!teacher||$("teacherAttendanceSection"))return;
+    var sec=document.createElement("div");
+    sec.id="teacherAttendanceSection";sec.className="panel";
+    sec.innerHTML=
+      '<h2>🗓️ الحضور والغياب</h2>'+
+      '<div class="att-bar">'+
+      '<div><label>تاريخ الحصة</label><input type="date" id="attDate"></div>'+
+      '<div><label>المرحلة</label><select id="attGrade"></select></div>'+
+      '<div><label>المجموعة</label><select id="attGroup"></select></div>'+
+      '<div><label>الحالة</label><select id="attStatus"><option value="">الكل</option><option value="present">حاضر</option><option value="absent">غائب</option><option value="none">لم يُسجَّل</option></select></div>'+
+      '</div>'+
+      '<label>🔍 ابحث باسم الطالب</label>'+
+      '<input id="attSearch" type="search" placeholder="اكتب اسم الطالب...">'+
+      '<details style="margin-top:12px"><summary><b>✏️ تعديل رسالة الغياب</b></summary>'+
+      '<p class="small">استخدم {name} لاسم الطالب و {date} للتاريخ.</p>'+
+      '<textarea id="attTpl" style="min-height:130px"></textarea>'+
+      '<div class="actions"><button class="primary" id="attSaveTpl">حفظ الرسالة</button><button class="secondary" id="attResetTpl">الرسالة الافتراضية</button></div>'+
+      '</details>'+
+      '<div class="att-sum" id="attSummary"></div>'+
+      '<div id="attList"></div>';
+    var nav=teacher.querySelector(".teacher-nav");
+    if(nav&&nav.nextSibling)teacher.insertBefore(sec,nav.nextSibling);else teacher.appendChild(sec);
+
+    var btnWrap=teacher.querySelector(".teacher-nav .actions");
+    if(btnWrap&&!$("attNavBtn")){
+      var b=document.createElement("button");b.id="attNavBtn";b.className="secondary";b.textContent="🗓️ الحضور والغياب";
+      b.onclick=function(){if(typeof teacherNavigate==="function")teacherNavigate("teacherAttendanceSection");};
+      btnWrap.insertBefore(b,btnWrap.firstChild);
+    }
+
+    $("attDate").value=today();
+    $("attTpl").value=getTpl();
+    ["attDate","attGrade","attGroup","attStatus"].forEach(function(id){$(id).addEventListener("change",renderList);});
+    $("attSearch").addEventListener("input",renderList);
+    $("attSaveTpl").onclick=function(){
+      var v=$("attTpl").value.trim();
+      if(!v){alert("اكتب نص الرسالة أولاً.");return;}
+      localStorage.setItem(TPL_KEY,v);renderList();alert("تم حفظ الرسالة.");
+    };
+    $("attResetTpl").onclick=function(){
+      localStorage.removeItem(TPL_KEY);$("attTpl").value=DEFAULT_TPL;renderList();
+    };
+    $("attList").addEventListener("click",function(e){
+      var b=e.target.closest("[data-act]");if(!b)return;
+      var sid=b.dataset.sid,date=$("attDate").value;
+      if(b.dataset.act==="present"||b.dataset.act==="absent")setStatus(sid,date,b.dataset.act);
+      if(b.dataset.act==="copy"){
+        var s=data.students.find(function(x){return x.id===sid;});if(s)copyText(msgFor(s,date));
+      }
+    });
+  }
+
+  function fillFilters(){
+    var g=$("attGrade"),gr=$("attGroup");if(!g||!gr)return;
+    var gv=g.value,grv=gr.value;
+    var grades=(typeof GRADES!=="undefined")?GRADES:[];
+    g.innerHTML='<option value="">كل المراحل</option>'+grades.map(function(x){return "<option>"+E(x)+"</option>";}).join("");
+    gr.innerHTML='<option value="">كل المجموعات</option><option value="__none">بدون مجموعة</option>'+(data.groups||[]).map(function(x){return '<option value="'+E(x.id)+'">'+E(x.name)+'</option>';}).join("");
+    g.value=gv;gr.value=grv;
+  }
+
+  function setStatus(sid,date,status){
+    if(!date){alert("اختر تاريخ الحصة.");return;}
+    var list=recs(),ex=getRec(sid,date);
+    if(ex&&ex.status===status){data.attendance=list.filter(function(r){return r!==ex;});}
+    else if(ex){ex.status=status;ex.at=Date.now();}
+    else list.push({id:"att_"+Date.now()+"_"+Math.random().toString(36).slice(2,6),studentId:sid,date:date,status:status,at:Date.now()});
+    save();renderList();
+  }
+
+  function copyText(t){
+    function fb(x){var a=document.createElement("textarea");a.value=x;document.body.appendChild(a);a.select();try{document.execCommand("copy");alert("تم نسخ الرسالة ✅");}catch(e){alert("تعذر النسخ.");}a.remove();}
+    if(navigator.clipboard&&window.isSecureContext){navigator.clipboard.writeText(t).then(function(){alert("تم نسخ الرسالة ✅");}).catch(function(){fb(t);});}
+    else fb(t);
+  }
+
+  function gName(id){return (typeof groupName==="function")?groupName(id):"";}
+
+  function renderList(){
+    var box=$("attList");if(!box)return;
+    var date=$("attDate").value||today();
+    var q=($("attSearch").value||"").trim().toLocaleLowerCase("ar");
+    var grade=$("attGrade").value,group=$("attGroup").value,st=$("attStatus").value;
+
+    var students=(data.students||[]).filter(function(s){
+      return (!grade||s.grade===grade)&&
+        (!group||(group==="__none"?!s.groupId:s.groupId===group))&&
+        (!q||String(s.name||"").toLocaleLowerCase("ar").indexOf(q)!==-1);
+    }).sort(function(a,b){return String(a.name||"").localeCompare(String(b.name||""),"ar");});
+
+    var p=0,a=0,n=0;
+    students.forEach(function(s){var r=getRec(s.id,date);if(!r)n++;else if(r.status==="present")p++;else a++;});
+    $("attSummary").innerHTML='<span class="tag">الإجمالي: '+students.length+'</span><span class="tag" style="background:#e1f7ec;color:#13794f">حاضر: '+p+'</span><span class="tag" style="background:#ffe6ea;color:#c9344c">غائب: '+a+'</span><span class="tag">لم يُسجَّل: '+n+'</span>';
+
+    if(st)students=students.filter(function(s){var r=getRec(s.id,date);return st==="none"?!r:(r&&r.status===st);});
+    if(!students.length){box.innerHTML='<div class="notice">لا يوجد طلاب مطابقون.</div>';return;}
+
+    box.innerHTML=students.map(function(s){
+      var r=getRec(s.id,date),status=r?r.status:"";
+      var msg=msgFor(s,date),num=waNumber(s.phone);
+      var link=num?"https://wa.me/"+num+"?text="+encodeURIComponent(msg):"";
+      var phone=s.phone?(num?'<a class="att-phone" target="_blank" rel="noopener" href="'+link+'">💬 '+E(s.phone)+'</a>':'<span>'+E(s.phone)+'</span>'):'<span class="small">لا يوجد رقم</span>';
+      return '<div class="exam att-row '+(status==="present"?"is-present":status==="absent"?"is-absent":"")+'">'+
+        '<div class="row"><b>'+E(s.name)+'</b><span class="tag">'+E(s.grade||"")+' • '+E(gName(s.groupId))+'</span></div>'+
+        '<div class="row" style="margin-top:8px"><span class="small">ولي الأمر:</span>'+phone+'</div>'+
+        '<div class="actions">'+
+        '<button class="'+(status==="present"?"success":"secondary")+'" data-act="present" data-sid="'+E(s.id)+'">✅ حاضر</button>'+
+        '<button class="'+(status==="absent"?"danger":"secondary")+'" data-act="absent" data-sid="'+E(s.id)+'">❌ غائب</button>'+
+        '</div>'+
+        (status==="absent"?'<div class="att-msg">'+E(msg)+'</div><div class="actions"><button class="primary" data-act="copy" data-sid="'+E(s.id)+'">📋 نسخ الرسالة</button>'+(num?'<a class="att-phone" target="_blank" rel="noopener" href="'+link+'">إرسال على واتساب</a>':'')+'</div>':'')+
+        '</div>';
+    }).join("");
+  }
+
+  function renderAll(){build();fillFilters();renderList();}
+
+  /* ربط مع renderTeacher (بدون كسر الصفحة لو حصل خطأ) */
+  if(typeof window.renderTeacher==="function"){
+    var _rt=window.renderTeacher;
+    window.renderTeacher=function(){
+      var r=_rt.apply(this,arguments);
+      try{if(sessionStorage.getItem("teacher")==="yes")renderAll();}catch(e){console.error("attendance:",e);}
+      return r;
+    };
+  }
+
+  /* مزامنة الحضور مع السحابة */
+  if(typeof window.syncSnapshot==="function"){
+    var _snap=window.syncSnapshot;
+    window.syncSnapshot=function(){var s=_snap();s.attendance=recs();return s;};
+  }
+  if(typeof window.applyCloudData==="function"){
+    var _apply=window.applyCloudData;
+    window.applyCloudData=function(row){
+      if(row&&row.data&&Array.isArray(row.data.attendance)){
+        data.attendance=row.data.attendance;
+        try{localStorage.setItem(KEY,JSON.stringify(data));}catch(e){}
+      }
+      return _apply.apply(this,arguments);
+    };
+  }
+
+  build();
+}catch(err){console.error("Attendance init error:",err);}
+})();
+</script>
 </body>
 </html>
