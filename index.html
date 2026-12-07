@@ -3282,6 +3282,112 @@ if(isTeacher())enhanceTeacher();
 tick();
 }catch(err){console.error("Chat suite init error:",err);}
 })();
-</script> 
+</script>
+ <style>
+  /* منع النص الطويل من كسر شكل الرسائل */
+  .chat-b { overflow-wrap: anywhere; word-break: break-word; }
+  /* نعومة في التمرير */
+  .chat-msgs { scroll-behavior: smooth; -webkit-overflow-scrolling: touch; }
+  /* إخفاء أي نص كود متسرب */
+  .leaked-code-hidden { display: none !important; }
+</style>
+
+<!-- 3) سكربت الإصلاح والتحديثات -->
+<script>
+(function () {
+  "use strict";
+  if (window.__chatFixInit) return;
+  window.__chatFixInit = true;
+
+  /* ---------- أ) مسح الكود الظاهر كنص في الصفحة ---------- */
+  var SIGNS = [
+    "__chatSuiteInit", "ASSIST_HASH", "CHAT_TTL", "CHAT_MAX",
+    "function threadOf", "function ensureThread", "function addMsg",
+    "function unreadStaff", "function unreadStudent", "function deleteThread",
+    "chat-fab{", "chat-modal{", "chat-head{", "tsec-hidden", "tnav-active"
+  ];
+
+  function hasSign(text) {
+    if (!text) return false;
+    for (var i = 0; i < SIGNS.length; i++) {
+      if (text.indexOf(SIGNS[i]) !== -1) return true;
+    }
+    return false;
+  }
+
+  function cleanLeaked() {
+    try {
+      if (!document.body) return;
+      var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, null);
+      var remove = [];
+      while (walker.nextNode()) {
+        var n = walker.currentNode;
+        var p = n.parentNode;
+        if (!p) continue;
+        var tag = (p.nodeName || "").toLowerCase();
+        if (tag === "script" || tag === "style" || tag === "textarea") continue;
+        if (hasSign(n.nodeValue)) remove.push(n);
+      }
+      remove.forEach(function (n) {
+        if (n.parentNode) n.parentNode.removeChild(n);
+      });
+
+      /* عناصر اتكوّنت من أجزاء الكود المتسرب */
+      var els = document.querySelectorAll("body > *:not(script):not(style)");
+      for (var i = 0; i < els.length; i++) {
+        var el = els[i];
+        if (el.children.length === 0 && hasSign(el.textContent)) {
+          el.classList.add("leaked-code-hidden");
+        }
+      }
+    } catch (e) { /* تجاهل */ }
+  }
+
+  cleanLeaked();
+  document.addEventListener("DOMContentLoaded", cleanLeaked);
+  window.addEventListener("load", function () {
+    cleanLeaked();
+    setTimeout(cleanLeaked, 500);
+    setTimeout(cleanLeaked, 1500);
+  });
+
+  /* ---------- ب) تحسينات الشات ---------- */
+
+  /* نزول تلقائي لآخر رسالة */
+  function scrollChatDown() {
+    var boxes = document.querySelectorAll(".chat-msgs");
+    boxes.forEach(function (b) { b.scrollTop = b.scrollHeight; });
+  }
+
+  /* إرسال بزر Enter (Shift+Enter سطر جديد) */
+  document.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    var t = e.target;
+    if (!t || !t.closest) return;
+    if (!t.closest(".chat-modal, #teacherChatSection")) return;
+    if (t.tagName !== "INPUT" && t.tagName !== "TEXTAREA") return;
+    var btn = t.closest(".chat-modal, #teacherChatSection")
+               .querySelector("[data-send], .chat-send, button[type='submit']");
+    if (btn) { e.preventDefault(); btn.click(); }
+  });
+
+  /* مراقبة الرسائل الجديدة */
+  function watchMessages() {
+    var boxes = document.querySelectorAll(".chat-msgs");
+    boxes.forEach(function (box) {
+      if (box.__watched) return;
+      box.__watched = true;
+      new MutationObserver(scrollChatDown).observe(box, { childList: true, subtree: true });
+    });
+  }
+  watchMessages();
+  setInterval(watchMessages, 2000);
+
+  /* منع أي خطأ سكربت من تعطيل باقي الصفحة */
+  window.addEventListener("error", function (e) {
+    try { console.warn("[chat-fix] ", e.message); } catch (x) {}
+  });
+})();
+</script>
 </body>
 </html>
