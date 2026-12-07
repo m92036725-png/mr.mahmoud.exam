@@ -2833,5 +2833,455 @@ try{
 }catch(err){console.error("Attendance init error:",err);}
 })();
 </script> 
+(function(){
+"use strict";
+try{
+if(window.__chatSuiteInit)return;window.__chatSuiteInit=true;
+
+/* بصمة SHA-256 لباسورد الأسيستنت (مش مكتوب كنص صريح) */
+var ASSIST_HASH="1ebf275aa72a011b3607f3856b29782f4037b6fd40ea0bf7ed85a1dec592a6a4";
+var CHAT_MAX=150;                 /* أقصى عدد رسائل في المحادثة الواحدة */
+var CHAT_TTL=7*24*3600*1000;      /* حذف تلقائي للمحادثات الخاملة بعد 7 أيام */
+var SECS=["teacherAttendanceSection","teacherCreateExamSection","teacherExamsSection","teacherHomeworkSection","teacherStudentsSection","teacherRetakesSection","teacherMessagesSection","teacherChatSection","teacherParentsSection","teacherGradingSection"];
+
+function $(id){return document.getElementById(id);}
+function E(t){return esc(t);}
+function isTeacher(){return sessionStorage.getItem("teacher")==="yes";}
+function isAssistant(){return isTeacher()&&sessionStorage.getItem("assistant")==="yes";}
+function chats(){if(!Array.isArray(data.chats))data.chats=[];return data.chats;}
+function threadOf(sid){return chats().find(function(t){return t.studentId===sid;});}
+function studentById(id){return (data.students||[]).find(function(s){return s.id===id;});}
+function gName(id){return (typeof groupName==="function")?groupName(id):"";}
+function waNumber(p){var n=String(p||"").replace(/\D/g,"");if(n.indexOf("00")===0)n=n.slice(2);if(n.charAt(0)==="0")n="20"+n.slice(1);else if(/^1\d{9}$/.test(n))n="20"+n;return n;}
+function timeStr(ts){try{return new Date(ts).toLocaleTimeString("ar-EG",{hour:"2-digit",minute:"2-digit"});}catch(e){return"";}}
+function dateStr(ts){try{return new Date(ts).toLocaleString("ar-EG");}catch(e){return"";}}
+
+/* ---------------- أدوات المحادثة ---------------- */
+function ensureThread(s){
+  var t=threadOf(s.id);
+  if(!t){t={id:"chat_"+s.id,studentId:s.id,studentName:s.name,messages:[],staffRead:0,studentRead:0};chats().push(t);}
+  return t;
+}
+function addMsg(t,from,text){
+  t.messages.push({id:Date.now()+"_"+Math.random().toString(36).slice(2,6),from:from,text:text,at:Date.now()});
+  var over=t.messages.length-CHAT_MAX;
+  if(over>0){t.messages.splice(0,over);t.staffRead=Math.max(0,(t.staffRead||0)-over);t.studentRead=Math.max(0,(t.studentRead||0)-over);}
+}
+function unreadStaff(t){return (t.messages||[]).slice(t.staffRead||0).filter(function(m){return m.from==="student";}).length;}
+function unreadStudent(t){return (t.messages||[]).slice(t.studentRead||0).filter(function(m){return m.from!=="student";}).length;}
+function deleteThread(sid){data.chats=chats().filter(function(t){return t.studentId!==sid;});save();}
+function cleanup(){
+  var now=Date.now(),before=chats().length;
+  data.chats=chats().filter(function(t){
+    if(!t.messages||!t.messages.length)return false;
+    return now-t.messages[t.messages.length-1].at<CHAT_TTL;
+  });
+  if(data.chats.length!==before)save();
+}
+function setMsgs(el,html,force){
+  if(!el)return;
+  var near=el.scrollHeight-el.scrollTop-el.clientHeight<90;
+  el.innerHTML=html;
+  if(force||near)el.scrollTop=el.scrollHeight;
+}
+function bubbles(t,viewerStudent,studentName){
+  if(!t||!t.messages.length)return '<div class="notice" style="margin:auto;text-align:center">لا توجد رسائل بعد. اكتب أول رسالة 👇</div>';
+  return t.messages.map(function(m){
+    var mine=viewerStudent?(m.from==="student"):(m.from!=="student");
+    var who=m.from==="student"?(viewerStudent?"أنت":studentName):(m.from==="assistant"?"المساعد":"المدرس");
+    return '<div class="chat-b '+(mine?"me":"other")+'">'+E(m.text)+'<small>'+E(who)+' • '+timeStr(m.at)+'</small></div>';
+  }).join("");
+}
+
+/* ---------------- الستايل ---------------- */
+var css=document.createElement("style");
+css.textContent=
+".tsec-hidden{display:none!important}"+
+".tnav-active{background:linear-gradient(180deg,#2a7bf2,#0f58d6)!important;color:#fff!important}"+
+".chat-fab{position:fixed;left:14px;bottom:16px;z-index:9000;width:58px;height:58px;min-height:58px;padding:0;border-radius:50%;display:none;align-items:center;justify-content:center;font-size:26px;background:linear-gradient(180deg,#2a7bf2,#0f58d6);color:#fff;box-shadow:0 8px 20px rgba(18,103,232,.4)}"+
+".chat-dot{position:absolute;top:-4px;right:-4px;min-width:22px;height:22px;border-radius:11px;background:#e53935;color:#fff;font-size:12px;font-weight:bold;display:flex;align-items:center;justify-content:center;padding:0 5px;border:2px solid #fff}"+
+".chat-dot.hidden{display:none!important}"+
+".chat-modal{position:fixed;left:12px;bottom:84px;z-index:9500;width:min(380px,calc(100vw - 24px));height:min(520px,calc(100vh - 110px));background:#fff;border:1px solid #dbe5fb;border-radius:20px;box-shadow:0 20px 50px rgba(8,38,93,.3);display:none;flex-direction:column;overflow:hidden}"+
+".chat-modal.open{display:flex}"+
+".chat-head{display:flex;align-items:center;gap:8px;padding:10px 12px;background:linear-gradient(110deg,#3d91ff,#0848d2);color:#fff}"+
+".chat-head b{flex:1}"+
+".chat-head button{min-height:36px;padding:4px 10px;background:rgba(255,255,255,.2);color:#fff;border-radius:10px}"+
+".chat-msgs{flex:1;overflow-y:auto;padding:12px;display:flex;flex-direction:column;gap:8px;background:#f4f7ff;min-height:180px}"+
+"#teacherChatSection .chat-msgs{flex:none;height:380px;border:1px solid #dbe5fb;border-radius:14px}"+
+".chat-b{max-width:82%;padding:8px 12px;border-radius:14px;line-height:1.7;overflow-wrap:anywhere;white-space:pre-wrap;font-size:15px}"+
+".chat-b small{display:block;font-size:11px;opacity:.75;margin-top:3px}"+
+".chat-b.me{align-self:flex-start;background:#1267e8;color:#fff;border-bottom-right-radius:4px}"+
+".chat-b.other{align-self:flex-end;background:#fff;color:#0b2358;border:1px solid #dbe5fb;border-bottom-left-radius:4px}"+
+".chat-input{display:flex;gap:8px;padding:10px;border-top:1px solid #dbe5fb;background:#fff;align-items:flex-end}"+
+".chat-input textarea{flex:1;min-height:44px;max-height:110px;resize:none;margin:0}"+
+".chat-tools{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px;margin:10px 0}"+
+".chat-item{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px;border:1px solid #e0e8fb;border-radius:14px;margin:8px 0;cursor:pointer;background:#fff}"+
+".chat-item:hover{background:#f1f5ff}"+
+".chat-item .pv{color:#6b7a99;font-size:13px;margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60vw}"+
+".chat-unread{background:#e53935;color:#fff;border-radius:20px;padding:2px 10px;font-size:12px;font-weight:bold;flex:none}"+
+".mk-bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;margin:12px 0}"+
+".mk-sum{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}"+
+".mk-ok{background:#e1f7ec!important;color:#13794f!important}.mk-no{background:#ffe6ea!important;color:#c9344c!important}"+
+"body.dark .chat-modal,body.dark .chat-input,body.dark .chat-item{background:#1b2942;border-color:#344666;color:#e7efff}"+
+"body.dark .chat-msgs{background:#142036;border-color:#344666}"+
+"body.dark .chat-b.other{background:#243a63;color:#e7efff;border-color:#3a557f}"+
+/* وضع الأسيستنت: إخفاء كل بيانات الطلاب */
+".assistant-mode #teacher>.grid,.assistant-mode #teacherHomeworkSection,.assistant-mode #teacherStudentsSection,.assistant-mode #teacherRetakesSection,.assistant-mode #teacherMessagesSection,.assistant-mode #teacherParentsSection{display:none!important}"+
+".assistant-mode .teacher-nav button[onclick*='teacherHomeworkSection'],.assistant-mode .teacher-nav button[onclick*='teacherStudentsSection'],.assistant-mode .teacher-nav button[onclick*='teacherRetakesSection'],.assistant-mode .teacher-nav button[onclick*='teacherMessagesSection'],.assistant-mode .teacher-nav button[onclick*='teacherParentsSection']{display:none!important}"+
+"body:not(.assistant-mode) #tnavGrading{display:none!important}"+
+".assistant-mode #teacherExams details,.assistant-mode #chatGradeFilter{display:none!important}"+
+".assistant-mode .att-row>.row:nth-child(2),.assistant-mode .att-msg,.assistant-mode .att-phone,.assistant-mode #teacherAttendanceSection details,.assistant-mode #teacherAttendanceSection [data-act='copy']{display:none!important}";
+document.head.appendChild(css);
+
+/* ---------------- بناء الأقسام الجديدة داخل لوحة المدرس ---------------- */
+function buildSections(){
+  var teacher=$("teacher");if(!teacher||$("teacherChatSection"))return;
+  function mk(id,html){var d=document.createElement("div");d.id=id;d.className="panel";d.innerHTML=html;teacher.appendChild(d);}
+
+  mk("teacherChatSection",
+    '<h2>💬 محادثات الطلاب</h2>'+
+    '<div id="chatListView">'+
+      '<div class="chat-tools"><input id="chatSearch" type="search" placeholder="🔍 ابحث باسم الطالب...">'+
+      '<select id="chatGradeFilter"></select>'+
+      '<select id="chatOnly"><option value="">كل الطلاب</option><option value="active">لديهم محادثة</option><option value="unread">رسائل جديدة</option></select></div>'+
+      '<div id="chatList"></div>'+
+    '</div>'+
+    '<div id="chatConvView" class="hidden">'+
+      '<div class="row" style="margin-bottom:10px"><button class="secondary" id="chatBack">→ القائمة</button><b id="chatConvName"></b><button class="danger" id="chatCloseDel">إغلاق المحادثة وحذفها</button></div>'+
+      '<div id="chatConvMsgs" class="chat-msgs"></div>'+
+      '<div class="chat-input"><textarea id="chatConvInput" rows="1" placeholder="اكتب رسالتك..."></textarea><button class="primary" id="chatConvSend">إرسال</button></div>'+
+    '</div>');
+
+  mk("teacherParentsSection",
+    '<h2>👨‍👩‍👧 أولياء الأمور</h2>'+
+    '<div class="notice">كل ولي أمر مرتبط بكود حساب أبنائه. هنا تعرف مين دخل وضع ولي الأمر بكوده ومين لسه.</div>'+
+    '<div class="mk-bar"><input id="parentsSearch" type="search" placeholder="🔍 رقم الهاتف / الكود / اسم الابن">'+
+    '<select id="parentsFilter"><option value="">الكل</option><option value="in">دخلوا وضع ولي الأمر</option><option value="out">لم يدخلوا بعد</option></select></div>'+
+    '<div class="mk-sum" id="parentsSummary"></div><div id="parentsList"></div>');
+
+  mk("teacherGradingSection",
+    '<h2>✅ تصحيح الامتحانات</h2>'+
+    '<div class="notice">تصحيح إجابات الامتحانات بدون عرض بيانات الطلاب.</div>'+
+    '<div class="mk-bar"><select id="gradeExamFilter"></select>'+
+    '<select id="gradeOnly"><option value="pending">تحتاج تصحيح</option><option value="all">الكل</option></select></div>'+
+    '<div id="gradingList"></div>');
+
+  $("chatSearch").addEventListener("input",renderChatList);
+  $("chatGradeFilter").addEventListener("change",renderChatList);
+  $("chatOnly").addEventListener("change",renderChatList);
+  $("chatList").addEventListener("click",function(e){var it=e.target.closest("[data-sid]");if(it)openConv(it.dataset.sid);});
+  $("chatBack").onclick=closeConv;
+  $("chatCloseDel").onclick=function(){
+    if(!curConv)return;
+    if(!confirm("سيتم حذف كل محتوى هذه المحادثة نهائيًا من الجهاز ومن المزامنة. متابعة؟"))return;
+    deleteThread(curConv);closeConv();
+  };
+  $("chatConvSend").onclick=staffSend;
+  $("parentsSearch").addEventListener("input",renderParents);
+  $("parentsFilter").addEventListener("change",renderParents);
+  $("gradeExamFilter").addEventListener("change",renderGrading);
+  $("gradeOnly").addEventListener("change",renderGrading);
+  $("gradingList").addEventListener("click",function(e){var b=e.target.closest("[data-aid]");if(b&&typeof reviewAttempt==="function")reviewAttempt(b.dataset.aid);});
+}
+function buildNav(){
+  var w=document.querySelector("#teacher .teacher-nav .actions");if(!w||$("tnavChat"))return;
+  function mk(id,html,sec){var b=document.createElement("button");b.id=id;b.className="secondary";b.setAttribute("onclick","teacherNavigate('"+sec+"')");b.innerHTML=html;w.appendChild(b);}
+  mk("tnavChat",'<span class="teacher-nav-badge hidden" id="badgeTeacherChat"></span>💬 محادثات الطلاب',"teacherChatSection");
+  mk("tnavParents","👨‍👩‍👧 أولياء الأمور","teacherParentsSection");
+  mk("tnavGrading","✅ تصحيح الامتحانات","teacherGradingSection");
+}
+
+/* ---------------- فتح/إغلاق الأقسام (أكورديون) ---------------- */
+function btnFor(id){
+  if(id==="teacherAttendanceSection")return $("attNavBtn");
+  var bs=document.querySelectorAll("#teacher .teacher-nav .actions button");
+  for(var i=0;i<bs.length;i++){var a=bs[i].getAttribute("onclick")||"";if(a.indexOf("'"+id+"'")!==-1)return bs[i];}
+  return null;
+}
+function setActive(id){
+  document.querySelectorAll("#teacher .teacher-nav .actions button").forEach(function(b){b.classList.remove("tnav-active");});
+  var b=id&&btnFor(id);if(b)b.classList.add("tnav-active");
+}
+function openSection(id,toggle){
+  var el=$(id);if(!el)return;
+  var wasOpen=!el.classList.contains("tsec-hidden");
+  SECS.forEach(function(s){var e=$(s);if(e)e.classList.add("tsec-hidden");});
+  if(toggle&&wasOpen){setActive(null);return;}
+  el.classList.remove("tsec-hidden");
+  if(id==="teacherStudentsSection"){
+    var ch=false;(data.attempts||[]).forEach(function(a){if(a.teacherSeen!==true){a.teacherSeen=true;ch=true;}});
+    if(ch)save();
+    if(typeof updateTeacherNavBadges==="function")updateTeacherNavBadges();
+  }
+  if(id==="teacherChatSection"){fillChatFilter();renderChatList();}
+  if(id==="teacherParentsSection")renderParents();
+  if(id==="teacherGradingSection"){fillGradeExams();renderGrading();}
+  setActive(id);
+  setTimeout(function(){el.scrollIntoView({behavior:"smooth",block:"start"});},40);
+}
+window.teacherNavigate=function(id){openSection(id,true);};
+
+/* ---------------- محادثة المدرس/الأسيستنت ---------------- */
+var curConv=null;
+function fillChatFilter(){
+  var g=$("chatGradeFilter");if(!g||g.dataset.f)return;g.dataset.f=1;
+  g.innerHTML='<option value="">كل المراحل</option>'+(typeof GRADES!=="undefined"?GRADES:[]).map(function(x){return "<option>"+E(x)+"</option>";}).join("");
+}
+function renderChatList(){
+  var box=$("chatList");if(!box)return;
+  var q=($("chatSearch").value||"").trim().toLocaleLowerCase("ar"),gr=$("chatGradeFilter").value,only=$("chatOnly").value,asst=isAssistant();
+  var rows=(data.students||[]).filter(function(s){
+    if(q&&String(s.name||"").toLocaleLowerCase("ar").indexOf(q)===-1)return false;
+    if(gr&&s.grade!==gr)return false;
+    var t=threadOf(s.id);
+    if(only==="active"&&!t)return false;
+    if(only==="unread"&&!(t&&unreadStaff(t)>0))return false;
+    return true;
+  }).map(function(s){var t=threadOf(s.id);return {s:s,t:t,u:t?unreadStaff(t):0,last:t&&t.messages.length?t.messages[t.messages.length-1].at:0};})
+  .sort(function(a,b){return (b.u>0)-(a.u>0)||b.last-a.last||String(a.s.name||"").localeCompare(String(b.s.name||""),"ar");});
+  if(!rows.length){box.innerHTML='<div class="notice">لا يوجد طلاب مطابقون.</div>';return;}
+  box.innerHTML=rows.map(function(r){
+    var lm=r.t&&r.t.messages.length?r.t.messages[r.t.messages.length-1]:null;
+    var pv=lm?((lm.from==="student"?"":"أنت: ")+lm.text):"لا توجد محادثة";
+    return '<div class="chat-item" data-sid="'+E(r.s.id)+'"><div style="min-width:0"><b>'+E(r.s.name)+'</b>'+(asst?"":' <span class="tag">'+E(r.s.grade||"")+' • '+E(gName(r.s.groupId))+'</span>')+'<div class="pv">'+E(pv)+'</div></div>'+(r.u?'<span class="chat-unread">'+r.u+' جديد</span>':'<span class="small">'+(lm?timeStr(lm.at):"")+'</span>')+'</div>';
+  }).join("");
+}
+function openConv(sid){
+  var s=studentById(sid);if(!s)return;
+  curConv=sid;
+  $("chatListView").classList.add("hidden");$("chatConvView").classList.remove("hidden");
+  $("chatConvName").textContent=s.name;
+  renderConv(true);markStaffRead();
+}
+function closeConv(){
+  curConv=null;
+  $("chatConvView").classList.add("hidden");$("chatListView").classList.remove("hidden");
+  renderChatList();updateBadges();
+}
+function renderConv(force){
+  if(!curConv)return;
+  var s=studentById(curConv);
+  setMsgs($("chatConvMsgs"),bubbles(threadOf(curConv),false,s?s.name:"الطالب"),force);
+}
+function markStaffRead(){
+  if(!curConv)return;var t=threadOf(curConv);
+  if(t&&unreadStaff(t)>0){t.staffRead=t.messages.length;save();updateBadges();}
+}
+function staffSend(){
+  var s=studentById(curConv);if(!s)return;
+  var inp=$("chatConvInput"),txt=inp.value.trim();if(!txt)return;
+  var t=ensureThread(s);addMsg(t,isAssistant()?"assistant":"teacher",txt);
+  t.staffRead=t.messages.length;inp.value="";
+  save();renderConv(true);updateBadges();
+}
+
+/* ---------------- محادثة الطالب (زر عائم) ---------------- */
+var fab=document.createElement("button");
+fab.id="chatFab";fab.className="chat-fab";fab.type="button";fab.setAttribute("aria-label","محادثة مع المدرس");
+fab.innerHTML='💬<span class="chat-dot hidden" id="chatFabDot"></span>';
+document.body.appendChild(fab);
+var modal=document.createElement("div");
+modal.id="chatModal";modal.className="chat-modal";
+modal.innerHTML=
+  '<div class="chat-head"><b>💬 محادثة مع المدرس</b><button type="button" id="stuChatDel" title="إنهاء وحذف المحادثة">🗑️ إنهاء</button><button type="button" id="stuChatClose" aria-label="إغلاق">✕</button></div>'+
+  '<div id="stuChatMsgs" class="chat-msgs"></div>'+
+  '<div class="chat-input"><textarea id="stuChatInput" rows="1" placeholder="اكتب استفسارك للمدرس..."></textarea><button type="button" class="primary" id="stuChatSend">إرسال</button></div>';
+document.body.appendChild(modal);
+
+function stuOpen(){return modal.classList.contains("open");}
+function renderStu(force){
+  if(!data.student)return;
+  setMsgs($("stuChatMsgs"),bubbles(threadOf(data.student.id),true,""),force);
+}
+function markStuRead(){
+  if(!data.student)return;var t=threadOf(data.student.id);
+  if(t&&unreadStudent(t)>0){t.studentRead=t.messages.length;save();updateBadges();}
+}
+fab.onclick=function(){
+  if(!data.student)return;
+  if(stuOpen()){modal.classList.remove("open");return;}
+  modal.classList.add("open");renderStu(true);markStuRead();
+};
+$("stuChatClose").onclick=function(){modal.classList.remove("open");};
+$("stuChatSend").onclick=function(){
+  var s=data.student;if(!s)return;
+  var inp=$("stuChatInput"),txt=inp.value.trim();if(!txt)return;
+  var t=ensureThread(s);addMsg(t,"student",txt);t.studentRead=t.messages.length;
+  inp.value="";save();renderStu(true);updateBadges();
+};
+$("stuChatDel").onclick=function(){
+  var s=data.student;if(!s)return;
+  if(!confirm("إنهاء المحادثة سيحذف كل الرسائل نهائيًا. متابعة؟"))return;
+  deleteThread(s.id);renderStu(true);updateBadges();
+};
+
+/* ---------------- الإشعارات ---------------- */
+function setDot(el,n){if(!el)return;el.textContent=n>99?"99+":String(n);el.classList.toggle("hidden",n<=0);}
+function updateBadges(){
+  var staff=chats().reduce(function(a,t){return a+unreadStaff(t);},0);
+  setDot($("badgeTeacherChat"),staff);
+  var stu=0;if(data.student){var t=threadOf(data.student.id);if(t)stu=unreadStudent(t);}
+  setDot($("chatFabDot"),stu);
+}
+
+/* ---------------- أولياء الأمور ---------------- */
+function renderParents(){
+  var box=$("parentsList");if(!box)return;
+  var q=($("parentsSearch").value||"").trim().toLocaleLowerCase("ar"),f=$("parentsFilter").value;
+  var seen=data.parentSeen||{},fam={};
+  (data.students||[]).forEach(function(s){
+    var key=s.parentCode||("p:"+(String(s.phone||"").replace(/\D/g,"")||s.id));
+    var o=fam[key]||(fam[key]={code:s.parentCode||"",phone:s.phone||"",kids:[]});
+    o.kids.push(s);
+  });
+  var all=Object.keys(fam).map(function(k){var o=fam[k];o.rec=o.code?seen[o.code]:null;return o;});
+  var inCount=all.filter(function(o){return !!o.rec;}).length;
+  $("parentsSummary").innerHTML='<span class="tag">الأسر: '+all.length+'</span><span class="tag mk-ok">دخلوا: '+inCount+'</span><span class="tag mk-no">لم يدخلوا: '+(all.length-inCount)+'</span>';
+  var list=all.filter(function(o){
+    if(f==="in"&&!o.rec)return false;if(f==="out"&&o.rec)return false;
+    if(!q)return true;
+    return String(o.phone).toLowerCase().indexOf(q)!==-1||String(o.code).toLowerCase().indexOf(q)!==-1||o.kids.some(function(k){return String(k.name||"").toLocaleLowerCase("ar").indexOf(q)!==-1;});
+  }).sort(function(a,b){return (b.rec?1:0)-(a.rec?1:0)||String(a.kids[0].name||"").localeCompare(String(b.kids[0].name||""),"ar");});
+  if(!list.length){box.innerHTML='<div class="notice">لا توجد نتائج.</div>';return;}
+  box.innerHTML=list.map(function(o){
+    var n=waNumber(o.phone);
+    return '<div class="exam" style="border-right:5px solid '+(o.rec?"#24c98a":"#e5a323")+'"><div class="row"><b>'+(n?'<a href="https://wa.me/'+n+'" target="_blank" rel="noopener" style="direction:ltr;display:inline-block">📞 '+E(o.phone)+'</a>':E(o.phone||"بدون رقم"))+'</b>'+
+      (o.rec?'<span class="tag mk-ok">دخل وضع ولي الأمر ✅</span>':'<span class="tag mk-no">لم يدخل بعد</span>')+'</div>'+
+      '<p>الكود: <b style="direction:ltr;display:inline-block">'+E(o.code||"-")+'</b></p>'+
+      (o.rec?'<p class="small">آخر دخول: '+dateStr(o.rec.last)+' • عدد مرات الدخول: '+(o.rec.count||1)+'</p>':'')+
+      '<p class="small"><b>الأبناء ('+o.kids.length+'):</b></p>'+
+      o.kids.map(function(k){return '<div class="small">• '+E(k.name)+' — '+E(k.grade||"")+' — '+E(gName(k.groupId))+'</div>';}).join("")+'</div>';
+  }).join("");
+}
+
+/* ---------------- تصحيح الأسيستنت (بدون بيانات الطلاب) ---------------- */
+function fillGradeExams(){
+  var s=$("gradeExamFilter");if(!s)return;var v=s.value;
+  s.innerHTML='<option value="">كل الامتحانات</option>'+(data.exams||[]).map(function(e){return '<option value="'+E(e.id)+'">'+E(e.title)+'</option>';}).join("");
+  s.value=v;
+}
+function renderGrading(){
+  var box=$("gradingList");if(!box)return;
+  var ex=$("gradeExamFilter").value,only=$("gradeOnly").value;
+  var byExam={};
+  (data.attempts||[]).slice().sort(function(a,b){return a.submittedAt-b.submittedAt;}).forEach(function(a){
+    byExam[a.examId]=(byExam[a.examId]||0)+1;a.__n=byExam[a.examId];
+  });
+  var list=(data.attempts||[]).filter(function(a){return (!ex||a.examId===ex)&&(only==="all"||!a.reviewed);})
+    .sort(function(a,b){return b.submittedAt-a.submittedAt;});
+  if(!list.length){box.innerHTML='<div class="notice">لا توجد إجابات '+(only==="all"?"":"تحتاج تصحيح ")+'حاليًا.</div>';return;}
+  box.innerHTML=list.map(function(a){
+    return '<div class="exam"><div class="row"><b>'+E(a.title)+'</b><span class="tag '+(a.reviewed?"mk-ok":"mk-no")+'">'+(a.reviewed?"تم التصحيح":"يحتاج تصحيح")+'</span></div>'+
+      '<p>محاولة رقم '+(a.__n||"")+' • '+dateStr(a.submittedAt)+'</p><p class="small">الدرجة الحالية: '+getAttemptScore(a)+' / '+a.total+'</p>'+
+      '<button class="primary" data-aid="'+E(a.id)+'">عرض وتصحيح</button></div>';
+  }).join("");
+}
+
+/* ---------------- تفعيل وضع المدرس / الأسيستنت ---------------- */
+function enhanceTeacher(){
+  if(!isTeacher())return;
+  buildSections();buildNav();
+  document.body.classList.toggle("assistant-mode",isAssistant());
+  var h=document.querySelector("#teacher>.row>h2");
+  if(h)h.textContent=isAssistant()?"لوحة المساعد":"لوحة تحكم مستر محمود خاطر";
+  SECS.forEach(function(id){var e=$(id);if(e&&!e.dataset.tinit){e.dataset.tinit="1";e.classList.add("tsec-hidden");}});
+  updateBadges();
+}
+var _rt=window.renderTeacher;
+window.renderTeacher=function(){var r=_rt.apply(this,arguments);try{enhanceTeacher();}catch(e){console.error("enhance:",e);}return r;};
+
+var _lt=window.loginTeacher;
+window.loginTeacher=function(){
+  var pw=($("password").value||"");
+  if(pw===TEACHER_PASSWORD){sessionStorage.removeItem("assistant");return _lt.apply(this,arguments);}
+  hashPass(pw).then(function(h){
+    if(h===ASSIST_HASH){
+      sessionStorage.setItem("teacher","yes");sessionStorage.setItem("assistant","yes");
+      $("password").value="";$("loginError").textContent="";show("teacher");
+    }else{$("loginError").textContent="كلمة المرور غير صحيحة.";}
+  }).catch(function(){$("loginError").textContent="تعذر التحقق. حاول مرة أخرى.";});
+};
+var _lo=window.teacherLogout;
+window.teacherLogout=function(){sessionStorage.removeItem("assistant");document.body.classList.remove("assistant-mode");return _lo.apply(this,arguments);};
+
+var _ee=window.editExam;
+window.editExam=function(id){openSection("teacherCreateExamSection",false);return _ee.apply(this,arguments);};
+
+var _ra=window.reviewAttempt;
+window.reviewAttempt=function(id){
+  var r=_ra.apply(this,arguments);
+  try{
+    if(isAssistant()){
+      var c=$("reviewContent");
+      c.querySelectorAll("h3").forEach(function(h){if(/^الطالب:/.test(h.textContent.trim()))h.textContent="الطالب: (مخفي في وضع المساعد)";});
+      c.querySelectorAll("p").forEach(function(p){if(/^الصف:/.test(p.textContent.trim()))p.remove();});
+    }
+  }catch(e){}
+  return r;
+};
+
+/* تسجيل دخول أولياء الأمور */
+var _pl=window.parentLogin;
+window.parentLogin=function(){
+  var r=_pl.apply(this,arguments);
+  try{
+    var c=sessionStorage.getItem("parentCode"),typed=($("parentCodeInput").value||"").trim().toUpperCase();
+    if(c&&typed===c){
+      if(!data.parentSeen||typeof data.parentSeen!=="object")data.parentSeen={};
+      var rec=data.parentSeen[c]||(data.parentSeen[c]={first:Date.now(),count:0});
+      rec.last=Date.now();rec.count=(rec.count||0)+1;save();
+    }
+  }catch(e){}
+  return r;
+};
+
+/* ---------------- المزامنة ---------------- */
+if(typeof window.syncSnapshot==="function"){
+  var _snap=window.syncSnapshot;
+  window.syncSnapshot=function(){var s=_snap();s.chats=chats();s.parentSeen=data.parentSeen||{};return s;};
+}
+if(typeof window.applyCloudData==="function"){
+  var _apply=window.applyCloudData;
+  window.applyCloudData=function(row){
+    if(row&&row.data){
+      if(Array.isArray(row.data.chats))data.chats=row.data.chats;
+      if(row.data.parentSeen&&typeof row.data.parentSeen==="object")data.parentSeen=row.data.parentSeen;
+    }
+    var r=_apply.apply(this,arguments);
+    try{refreshAll();}catch(e){}
+    return r;
+  };
+}
+
+/* ---------------- تحديث دوري ---------------- */
+var lastSig="";
+function sig(){return chats().map(function(t){var l=t.messages[t.messages.length-1];return t.id+":"+t.messages.length+":"+(l?l.id:"")+":"+(t.staffRead||0)+":"+(t.studentRead||0);}).join("|")+"#"+(data.students||[]).length;}
+function refreshAll(){
+  updateBadges();
+  if(stuOpen()){renderStu(false);markStuRead();}
+  var tv=$("teacher")&&!$("teacher").classList.contains("hidden");
+  var cs=$("teacherChatSection");
+  if(tv&&cs&&!cs.classList.contains("tsec-hidden")){
+    if(curConv){renderConv(false);markStaffRead();}else renderChatList();
+  }
+  if(tv&&$("teacherParentsSection")&&!$("teacherParentsSection").classList.contains("tsec-hidden"))renderParents();
+}
+function tick(){
+  var inExam=(typeof activeExam!=="undefined"&&activeExam);
+  var show=!!data.student&&!isTeacher()&&!inExam;
+  fab.style.display=show?"flex":"none";
+  if(!show&&stuOpen())modal.classList.remove("open");
+  var s=sig();if(s!==lastSig){lastSig=s;refreshAll();}
+}
+setInterval(tick,1500);
+setInterval(cleanup,60000);
+cleanup();
+
+/* حالة البداية لو المدرس/الأسيستنت كان مسجّل دخول قبل التحميل */
+if(isTeacher())enhanceTeacher();
+tick();
+}catch(err){console.error("Chat suite init error:",err);}
+})();
+</script> 
 </body>
 </html>
